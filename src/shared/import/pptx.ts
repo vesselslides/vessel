@@ -468,7 +468,8 @@ function convertShapes(
       const color = num(fillRef?.attrs.idx, 0) > 0 ? colorIn(fillRef, part) : undefined;
       if (color) fill = { kind: 'color', color };
     }
-    const prst = path(spPr, 'a:prstGeom')?.attrs.prst ?? 'rect';
+    // Canva (and drawn freeforms) give shapes as a path: one made of four curves is a circle or an oval.
+    const prst = path(spPr, 'a:prstGeom')?.attrs.prst ?? (isOval(kid(spPr, 'a:custGeom')) ? 'ellipse' : 'rect');
     // The shape itself comes and goes with the whole shape's animation; text by paragraph leaves it on screen.
     if (fill?.kind === 'color' && fill.color.a > 0) {
       const element = shapeElement(b, toColor(fill.color), prst === 'ellipse' ? 'ellipse' : 'rectangle', name || 'Shape');
@@ -533,6 +534,7 @@ function textBoxOf(shape: XNode, part: Part, ctx: Context, ph: Placeholder | und
 
   const lines: string[] = [];
   let first: { rPr?: XNode; level: number; pPr?: XNode } | undefined;
+  const numbering = new Numbering();
   for (const p of kids(body, 'a:p')) {
     const pPr = kid(p, 'a:pPr');
     const level = num(pPr?.attrs.lvl, 0);
@@ -547,7 +549,9 @@ function textBoxOf(shape: XNode, part: Part, ctx: Context, ph: Placeholder | und
         line += s;
       } else if (r.tag === 'a:br') line += '\n';
     }
-    lines.push(line);
+    // Bullets and numbers go in front of the words (not for lyrics: those are only the words).
+    const mark = ctx.opts.look === 'lyrics' || !line.trim() ? null : numbering.mark(bulletOf(pPr, styles, level), level);
+    lines.push(mark ? `${mark}  ${line}` : line);
   }
   let end = lines.length;
   while (end && !lines[end - 1].trim()) end--;
@@ -639,6 +643,85 @@ function styleValue(styles: StyleSource[], level: number, get: (defRPr: XNode) =
     if (v !== undefined) return v;
   }
   return undefined;
+}
+
+// ---- Bullets -----------------------------------------------------------------------
+
+type Bullet = { char: string } | { scheme: string; startAt: number } | null;
+
+/** Fonts whose characters are pictures: a bullet in one is drawn as a plain dot. */
+const SYMBOL_FONTS = /^(wingdings|webdings|symbol|marlett)/i;
+
+/** A paragraph's bullet: its own, else its list style's (the text box's, then the layout's and master's). */
+function bulletOf(pPr: XNode | undefined, styles: StyleSource[], level: number): Bullet {
+  for (const node of [pPr, ...styles.map((s) => levelProps(s.node, level))]) {
+    if (!node) continue;
+    if (kid(node, 'a:buNone')) return null;
+    const num = kid(node, 'a:buAutoNum');
+    if (num) return { scheme: num.attrs.type ?? 'arabicPeriod', startAt: Math.max(1, Number(num.attrs.startAt) || 1) };
+    const char = kid(node, 'a:buChar')?.attrs.char;
+    if (char) {
+      const font = kid(node, 'a:buFont')?.attrs.typeface ?? '';
+      return { char: SYMBOL_FONTS.test(font) || /[\uf000-\uf0ff]/.test(char) ? '•' : char };
+    }
+  }
+  return null;
+}
+
+const roman = (n: number): string => {
+  let out = '';
+  for (const [v, r] of [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']] as const)
+    while (n >= v) {
+      out += r;
+      n -= v;
+    }
+  return out;
+};
+const alpha = (n: number): string => (n > 26 ? alpha(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(97 + ((n - 1) % 26));
+
+/** "1.", "a)", "(iv)" and so on, for PowerPoint's numbering schemes. */
+function numberLabel(scheme: string, n: number): string {
+  const m = /^(arabic|alphaLc|alphaUc|romanLc|romanUc)(Period|ParenR|ParenBoth|Plain|Minus)?/.exec(scheme);
+  const kind = m?.[1] ?? 'arabic';
+  const value = kind === 'arabic' ? String(n) : kind.startsWith('alpha') ? alpha(n) : roman(n);
+  const cased = kind.endsWith('Uc') ? value.toUpperCase() : value;
+  switch (m?.[2]) {
+    case 'ParenR':
+      return `${cased})`;
+    case 'ParenBoth':
+      return `(${cased})`;
+    case 'Plain':
+      return cased;
+    case 'Minus':
+      return `- ${cased} -`;
+    default:
+      return `${cased}.`;
+  }
+}
+
+/** Counts numbered points: on within a run of them at one level, starting again after anything else there. */
+class Numbering {
+  private counts = new Map<number, { scheme: string; n: number }>();
+  mark(bullet: Bullet, level: number): string | null {
+    // A point at a level ends the deeper lists under it.
+    for (const l of [...this.counts.keys()]) if (l > level) this.counts.delete(l);
+    if (!bullet || 'char' in bullet) {
+      this.counts.delete(level);
+      return bullet ? bullet.char : null;
+    }
+    const was = this.counts.get(level);
+    const n = was && was.scheme === bullet.scheme ? was.n + 1 : bullet.startAt;
+    this.counts.set(level, { scheme: bullet.scheme, n });
+    return numberLabel(bullet.scheme, n);
+  }
+}
+
+/** Whether a custom shape is an oval: one path of a start point and four curves. */
+function isOval(custGeom: XNode | undefined): boolean {
+  const paths = kids(kid(custGeom, 'a:pathLst'), 'a:path');
+  if (paths.length !== 1) return false;
+  const steps = paths[0].children.map((c) => c.tag).filter((t) => t !== 'a:close');
+  return steps.length === 5 && steps[0] === 'a:moveTo' && steps.slice(1).every((t) => t === 'a:cubicBezTo');
 }
 
 function styleParagraph(styles: StyleSource[], level: number, attr: string): string | undefined {

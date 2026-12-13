@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { exportText, FORMAT_EXTENSION, imageNames, type ExportJob, type ExportResult } from '../shared/exports';
 import { safeFileName } from '../shared/vesselFile';
+import { fontState } from './fonts';
 import { log } from './log';
 
 const FILTERS: Record<string, Electron.FileFilter> = { pdf: { name: 'PDF', extensions: ['pdf'] }, txt: { name: 'Text', extensions: ['txt'] } };
@@ -56,6 +57,9 @@ async function printPage(job: ExportJob, load: (w: BrowserWindow) => void, size?
   try {
     load(win);
     await loaded;
+    // Vessel's own fonts (ones a PowerPoint carried, downloaded or added): the page can't ask for them itself.
+    const fonts = await fontState().catch(() => null);
+    if (fonts) await win.webContents.executeJavaScript(`window.__vesselFonts(${JSON.stringify(fonts)})`);
     await win.webContents.executeJavaScript(`window.__vesselPrint(${JSON.stringify(job)})`);
     return win;
   } catch (err) {
