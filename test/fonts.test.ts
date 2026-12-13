@@ -95,6 +95,25 @@ describe('Missing fonts', () => {
     expect([freeFamilyOf('Montserrat SemiBold'), freeFamilyOf('Open Sans-ExtraBold Italic'), freeFamilyOf('Lato')]).toEqual(['Montserrat', 'Open Sans', 'Lato']);
   });
 
+  it('draws a font PowerPoint names by its full style name with its family and weight', () => {
+    // PowerPoint (Windows especially) writes "Montserrat SemiBold"; screens draw by family plus weight.
+    const semi = cssFont('Montserrat SemiBold');
+    expect(semi.family.startsWith('"Montserrat SemiBold", "Montserrat"')).toBe(true);
+    expect(semi.weight).toBe(600);
+    expect(cssFont('Helvetica Neue Light')).toMatchObject({ weight: 300, italic: false });
+    expect(cssFont('Helvetica Neue Light').family).toContain('"Helvetica Neue"');
+    expect(cssFont('Open Sans ExtraBold Italic')).toMatchObject({ weight: 800, italic: true });
+    expect(cssFont('Segoe UI Semi Bold')).toMatchObject({ weight: 600 });
+    expect(cssFont('Montserrat SemiBold', true).weight).toBe(700);
+    // Names that only look like a weight stay as they are.
+    expect(cssFont('Arial Black').family.startsWith('"Arial Black"')).toBe(true);
+    expect(cssFont('Gill Sans')).toMatchObject({ weight: 400 });
+    expect(cssFont('Bold')).toMatchObject({ weight: 400 });
+    // So a font Vessel downloaded ("Montserrat") counts for the name the slides use.
+    expect(fontNames('Montserrat SemiBold')).toContain('Montserrat');
+    expect(fontNames('Gill Sans')).toEqual(['Gill Sans']);
+  });
+
   it('can write the replacement into the song, for that font only', () => {
     let p = createPresentation('Song', parseLyrics('[Verse]\nOne\n\nTwo'));
     const [a] = presentationToDeck(p, 'd').slides.map((s) => s.cueId);
