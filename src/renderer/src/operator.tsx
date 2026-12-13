@@ -1860,6 +1860,12 @@ function Operator(): React.JSX.Element {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      // Find Anything. The menu's Ctrl+K should open it, but it hasn't on some Windows PCs, so the window answers too.
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
+        e.preventDefault();
+        setShowPalette(true);
+        return;
+      }
       if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();

@@ -42,11 +42,19 @@ function apply(next: FontState): void {
   changed();
 }
 
+/** Use these fonts in this window: for a page without Vessel's bridge, which is handed them instead (the picture window). */
+export const setVesselFontState = (next: FontState): void => apply(next);
+
+let ready: Promise<void> = Promise.resolve();
+
+/** Resolves once this window knows Vessel's fonts (so drawing waits for them, not the fallback). */
+export const vesselFontsReady = (): Promise<void> => ready;
+
 /** Load Vessel's fonts in this window and keep them current. Safe to call more than once. */
 export function startVesselFonts(): void {
   if (started || typeof window === 'undefined' || !window.vessel?.fontState) return;
   started = true;
-  void window.vessel.fontState().then(apply).catch(() => undefined);
+  ready = window.vessel.fontState().then(apply).catch(() => undefined);
   window.vessel.onFontsChanged?.(apply);
   learnInstalled();
 }

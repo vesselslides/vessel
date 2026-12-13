@@ -7,10 +7,10 @@ import { createRoot } from 'react-dom/client';
 import { orderIsWorthShowing, orderLine, type ExportJob, type ExportSong } from '../../shared/exports';
 import { isChordLine, prettyChord } from '../../shared/chords';
 import { mediaUrl } from '../../shared/media';
-import type { Background, SlideView } from '../../shared/types';
+import type { Background, FontState, SlideView } from '../../shared/types';
 import { SlideCanvas } from './SlideCanvas';
 import './styles.css';
-import { startVesselFonts } from './fonts';
+import { setVesselFontState, startVesselFonts, vesselFontsReady } from './fonts';
 
 // Vessel's own fonts and stand-ins for missing ones, in this window too.
 startVesselFonts();
@@ -19,6 +19,8 @@ declare global {
   interface Window {
     __vesselPrint: (job: ExportJob) => Promise<void>;
     __vesselShow: (song: number, slide: number) => Promise<void>;
+    /** Vessel's own fonts: this page has no bridge to ask for them, so the main process hands them over. */
+    __vesselFonts: (state: FontState) => void;
   }
 }
 
@@ -33,6 +35,8 @@ const track = (p: Promise<void>): void => {
 
 async function settled(): Promise<void> {
   const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+  // Vessel's own fonts (ones a PowerPoint carried, downloaded or added) are known first, then loaded.
+  await vesselFontsReady();
   await frame();
   await document.fonts.ready;
   // Pictures placed on the slide (a slideshow's are usually all pictures), not only its background:
@@ -63,6 +67,7 @@ let mounted!: (api: PrintApi) => void;
 const api = new Promise<PrintApi>((resolve) => (mounted = resolve));
 window.__vesselPrint = async (job) => (await api).print(job);
 window.__vesselShow = async (song, slide) => (await api).show(song, slide);
+window.__vesselFonts = (state) => setVesselFontState(state);
 
 const FIT: Record<Background['scale'], 'contain' | 'cover' | 'fill'> = { fit: 'contain', fill: 'cover', stretch: 'fill' };
 

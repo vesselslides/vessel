@@ -19,7 +19,8 @@ const MIME: Record<string, string> = {
 /** Must run before the app is ready. */
 export function registerMediaScheme(): void {
   protocol.registerSchemesAsPrivileged([
-    { scheme: 'vessel-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }
+    // corsEnabled: fonts load with a cross-origin request (pictures and videos don't), which fails without it.
+    { scheme: 'vessel-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true } }
   ]);
 }
 
