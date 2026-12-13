@@ -37,11 +37,28 @@ export function setFontSubstitutes(next: Record<string, string>): void {
 /** The stand-in chosen for a font on this computer, if any. */
 export const substituteFor = (name: string): string | undefined => substitutes[name.trim().toLowerCase()];
 
-/** The names a font might be found under: as written, "HelveticaNeue" spaced out, and without its face ("Futura-Bold" → "Futura"). */
+/** A face named after the family with a space, as PowerPoint writes it: "Montserrat SemiBold", "Open Sans ExtraBold Italic". */
+const SPACED_FACE =
+  /^(.*?\S)\s+(?:(thin|hairline|extra ?light|ultra ?light|light|regular|book|medium|semi ?bold|demi ?bold|extra ?bold|ultra ?bold|bold|heavy|black)(?:\s+(italic|oblique))?|(italic|oblique))$/i;
+
+/**
+ * The family and face of a name written with spaces ("Montserrat SemiBold" → Montserrat, 600),
+ * or null when it has no face words. Screens draw by family plus weight, so the full name alone
+ * often draws nothing ("Helvetica Neue Light"). "Arial Black" splits too, but its own name stays first.
+ */
+function spacedFace(name: string): { family: string; weight?: number; italic: boolean } | null {
+  const m = SPACED_FACE.exec(name.trim());
+  if (!m) return null;
+  const word = m[2]?.replace(/\s+/g, '');
+  const weight = word ? WEIGHTS.find(([re]) => re.test(word))?.[1] : undefined;
+  return { family: m[1], ...(weight ? { weight } : {}), italic: !!(m[3] || m[4]) };
+}
+
+/** The names a font might be found under: as written, "HelveticaNeue" spaced out, and without its face ("Futura-Bold" → "Futura", "Montserrat SemiBold" → "Montserrat"). */
 export function fontNames(name: string): string[] {
   const trimmed = name.trim();
   const dash = trimmed.lastIndexOf('-');
-  const family = dash > 0 ? trimmed.slice(0, dash) : trimmed;
+  const family = dash > 0 ? trimmed.slice(0, dash) : (spacedFace(trimmed)?.family ?? trimmed);
   return [...new Set([trimmed, spaced(trimmed), spaced(family), family])].filter(Boolean);
 }
 
@@ -77,6 +94,13 @@ function plainCssFont(name: string, bold = false, italic = false): CssFont {
     if (match || face === '' || /^(condensed|compressed|narrow|extended|expanded)/i.test(face)) {
       family = trimmed.slice(0, dash);
       if (match) weight = Math.max(match[1], bold ? 700 : 0);
+    }
+  } else {
+    const face = spacedFace(trimmed);
+    if (face) {
+      family = face.family;
+      if (face.weight) weight = Math.max(face.weight, bold ? 700 : 0);
+      if (face.italic) isItalic = true;
     }
   }
   const names = [...new Set([trimmed, spaced(family), family])];
