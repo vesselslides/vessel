@@ -62,6 +62,21 @@ export function fontNames(name: string): string[] {
   return [...new Set([trimmed, spaced(trimmed), spaced(family), family])].filter(Boolean);
 }
 
+/** How wide some text is in a CSS font shorthand (a canvas's measureText, in the app). */
+export type MeasureText = (font: string) => number;
+
+/**
+ * Whether the screen can draw this font itself (not a stand-in): some name it goes by
+ * measures differently from the fallbacks. Works wherever text is drawn, so it needs
+ * no list of installed fonts, which a browser may not give.
+ */
+export function fontDrawable(name: string, measure: MeasureText): boolean {
+  const families = plainCssFont(name)
+    .family.split(/,\s*/)
+    .filter((f) => f.startsWith('"'));
+  return families.some((family) => ['monospace', 'serif'].some((fallback) => measure(`72px ${family}, ${fallback}`) !== measure(`72px ${fallback}`)));
+}
+
 export function cssFont(name: string, bold = false, italic = false): CssFont {
   const sub = substituteFor(name);
   if (sub && sub.toLowerCase() !== name.trim().toLowerCase()) {
