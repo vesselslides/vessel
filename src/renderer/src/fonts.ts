@@ -2,7 +2,7 @@
 // @font-face, the stand-ins chosen for missing fonts, and which fonts this
 // computer has, to tell which ones a presentation is missing.
 import { useSyncExternalStore } from 'react';
-import { fontNames, setFontSubstitutes, substituteFor } from '../../shared/fonts';
+import { fontDrawable, fontNames, setFontSubstitutes, substituteFor } from '../../shared/fonts';
 import type { Deck, FontState } from '../../shared/types';
 
 let state: FontState = { fonts: [], substitutes: {} };
@@ -13,6 +13,7 @@ const listeners = new Set<() => void>();
 let started = false;
 
 const changed = (): void => {
+  drawable.clear();
   version++;
   for (const l of listeners) l();
 };
@@ -87,15 +88,40 @@ export const vesselFontState = (): FontState => state;
 /** Families of Vessel's own fonts (for font pickers). */
 export const vesselFamilies = (): string[] => [...new Set(state.fonts.map((f) => f.family))].sort((a, b) => a.localeCompare(b));
 
-/** Whether this window knows which fonts the computer has (it may never, if the browser won't say). */
-export const fontsKnown = (): boolean => installed !== null;
+/** Fonts measured on this screen: whether each draws as itself. */
+const drawable = new Map<string, boolean>();
+let measureContext: CanvasRenderingContext2D | null | undefined;
 
-/** Whether a font can be drawn here: installed, or in Vessel's fonts. Null while that isn't known. */
+/** Text width in a CSS font, or null where nothing can be measured. */
+function measurer(): ((font: string) => number) | null {
+  if (measureContext === undefined) measureContext = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+  const ctx = measureContext;
+  if (!ctx) return null;
+  return (font) => {
+    ctx.font = font;
+    return ctx.measureText('Grace upon grace, WMwmil 0123').width;
+  };
+}
+
+/** Whether this window can tell which fonts it can draw (it measures them, so nearly always). */
+export const fontsKnown = (): boolean => installed !== null || measurer() !== null;
+
+/**
+ * Whether a font can be drawn here: one of Vessel's fonts, or one the screen draws as itself.
+ * Measured rather than looked up, since the computer's font list may be missing (some Windows
+ * PCs) or name fonts the screen can't draw by that name. Null while that can't be told.
+ */
 export function fontAvailable(name: string): boolean | null {
   const names = fontNames(name).map((n) => n.toLowerCase());
   if (state.fonts.some((f) => names.includes(f.family.toLowerCase()))) return true;
-  if (!installed) return null;
-  return names.some((n) => installed!.has(n));
+  const key = name.trim().toLowerCase();
+  const known = drawable.get(key);
+  if (known !== undefined) return known;
+  const measure = measurer();
+  if (!measure) return installed ? names.some((n) => installed!.has(n)) : null;
+  const yes = fontDrawable(name, measure);
+  drawable.set(key, yes);
+  return yes;
 }
 
 /** Whether text in this font is drawn with something else here: a stand-in, or the fallback because it's missing. */

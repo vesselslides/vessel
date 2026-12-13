@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cssFont, fontNames, setFontSubstitutes } from '../src/shared/fonts';
+import { cssFont, fontDrawable, fontNames, setFontSubstitutes } from '../src/shared/fonts';
 import { freeFamilyOf, lookAlikeFor } from '../src/shared/fontSuggestions';
 import { fontFromEot } from '../src/shared/import/eot';
 import { DEFAULT_LYRICS_OPTIONS } from '../src/shared/import/lyrics';
@@ -112,6 +112,25 @@ describe('Missing fonts', () => {
     // So a font Vessel downloaded ("Montserrat") counts for the name the slides use.
     expect(fontNames('Montserrat SemiBold')).toContain('Montserrat');
     expect(fontNames('Gill Sans')).toEqual(['Gill Sans']);
+  });
+
+  it('tells whether the screen can draw a font by measuring it against the fallbacks', () => {
+    // A pretend screen with Montserrat and Arial Black: other families draw as the fallback.
+    const has = new Set(['montserrat', 'arial black']);
+    const measure = (font: string): number => {
+      const first = /"([^"]+)"/.exec(font)?.[1]?.toLowerCase();
+      const base = font.endsWith('monospace') ? 600 : 500;
+      return first && has.has(first) ? 480 : base;
+    };
+    expect(fontDrawable('Montserrat', measure)).toBe(true);
+    expect(fontDrawable('Montserrat SemiBold', measure)).toBe(true);
+    expect(fontDrawable('Montserrat-Bold', measure)).toBe(true);
+    expect(fontDrawable('Arial Black', measure)).toBe(true);
+    expect(fontDrawable('Lexend Deca SemiBold', measure)).toBe(false);
+    expect(fontDrawable('Gotham', measure)).toBe(false);
+    // A stand-in doesn't make the font itself drawable.
+    setFontSubstitutes({ gotham: 'Montserrat' });
+    expect(fontDrawable('Gotham', measure)).toBe(false);
   });
 
   it('can write the replacement into the song, for that font only', () => {

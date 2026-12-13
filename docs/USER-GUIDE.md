@@ -373,7 +373,9 @@ is shown as it was made, click by click, like PowerPoint's slide show.
   and used wherever this computer doesn't have them. If the presentation
   still uses fonts this computer lacks, the **Fonts** window opens after the
   import, and a *fonts missing* notice sits beside the presentation's name
-  (in Show and Edit) whenever it's opened on such a computer. For each font:
+  (in Show and Edit) whenever it's opened on such a computer. To open the
+  window yourself, choose **Fonts for this presentation** in Find Anything
+  (⌘K or Ctrl+K). For each font:
   **Download (free)** for free fonts (from Google Fonts), **Choose font
   file…** for one you own (.ttf or .otf), or **Use instead** with a font
   here, the closest free look-alike suggested first, with a before-and-after

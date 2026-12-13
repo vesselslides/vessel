@@ -2588,6 +2588,12 @@ function Operator(): React.JSX.Element {
     },
     { id: 'bible', label: 'Bible', keys: 'Mod+B', words: 'scripture verse', run: openBible },
     { id: 'themes', label: 'Themes', words: 'style look font', run: () => setShowThemes(true) },
+    {
+      id: 'fonts',
+      label: 'Fonts for this presentation',
+      words: 'font missing install download add typeface replace',
+      run: () => (selected ? setFontsWindow(true) : setStatus('Open a presentation first, then choose Fonts for this presentation.'))
+    },
     { id: 'clear-media', label: 'Clear media', words: 'background video', run: () => showBackground(null) },
     { id: 'show', label: 'Show mode', keys: 'Mod+1', run: () => setMode('show') },
     { id: 'edit', label: 'Edit mode', keys: 'Mod+2', run: () => selected && setMode('edit') },

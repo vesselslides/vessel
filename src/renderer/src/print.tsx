@@ -35,7 +35,21 @@ async function settled(): Promise<void> {
   const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
   await frame();
   await document.fonts.ready;
-  while (pending.size) await Promise.all([...pending]);
+  // Pictures placed on the slide (a slideshow's are usually all pictures), not only its background:
+  // taken before they load, a slide comes out as its background colour alone.
+  // A slide may add them a frame or two late (once it knows its size), and a big one must be
+  // decoded before it can be drawn, so keep looking until none is new.
+  const waited = new Set<HTMLImageElement>();
+  for (let round = 0; round < 20; round++) {
+    const fresh = [...document.images].filter((img) => !waited.has(img));
+    for (const img of fresh) {
+      waited.add(img);
+      track(img.decode().catch(() => undefined));
+    }
+    while (pending.size) await Promise.all([...pending]);
+    if (!fresh.length && round > 1) break;
+    await frame();
+  }
   // Text boxes shrink to fit after layout; give them a few frames.
   for (let i = 0; i < 4; i++) await frame();
 }
