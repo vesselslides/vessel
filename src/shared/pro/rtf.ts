@@ -1,13 +1,14 @@
 // Minimal RTF support for ProPresenter slide text.
 // ProPresenter stores text as Cocoa-flavoured RTF bytes (Graphics.Text.rtf_data).
+import { isRichText, parseRtf, replaceRichText, richTextToRtf } from './richText';
 
 // Groups whose contents are metadata, not visible text.
-const SKIP_DESTINATIONS = new Set([
+export const SKIP_DESTINATIONS = new Set([
   'fonttbl', 'colortbl', 'expandedcolortbl', 'stylesheet', 'info', 'pict', 'header', 'footer',
   'listtable', 'listoverridetable', 'generator', 'xmlnstbl', 'themedata', 'datastore', 'latentstyles'
 ]);
 
-const CP1252: Record<number, string> = {
+export const CP1252: Record<number, string> = {
   0x80: '€', 0x82: '‚', 0x83: 'ƒ', 0x84: '„', 0x85: '…', 0x86: '†',
   0x87: '‡', 0x88: 'ˆ', 0x89: '‰', 0x8a: 'Š', 0x8b: '‹', 0x8c: 'Œ',
   0x8e: 'Ž', 0x91: '‘', 0x92: '’', 0x93: '“', 0x94: '”', 0x95: '•',
@@ -107,7 +108,7 @@ export function rtfToPlainText(input: Uint8Array | string): string {
   return out.replace(/\n+$/, '');
 }
 
-function escapeRtf(text: string): string {
+export function escapeRtf(text: string): string {
   let out = '';
   for (const ch of text) {
     const code = ch.codePointAt(0)!;
@@ -188,8 +189,12 @@ export function parseRtfStyle(input: Uint8Array | string): RtfStyle {
   };
 }
 
-/** Replace the text of an RTF document, keeping its (first-run) styling. */
+/** Replace the text of an RTF document, keeping its styling (each paragraph's, for rich text). */
 export function replaceRtfText(existing: Uint8Array | undefined, text: string): Uint8Array {
+  if (existing?.length) {
+    const rich = parseRtf(existing);
+    if (isRichText(rich)) return richTextToRtf(replaceRichText(rich, text));
+  }
   return plainTextToRtf(text, existing && existing.length ? parseRtfStyle(existing) : DEFAULT_RTF_STYLE);
 }
 

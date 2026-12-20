@@ -23,8 +23,8 @@ export interface RemoteServerOptions {
   presenterPin?: () => string;
   onCommand: (command: RemoteCommand, role: RemoteRole) => void;
   onClientsChanged?: (count: number, presenters: number) => void;
-  /** A picture of a slide for the presenter view (JPEG), or null if there isn't one. */
-  picture?: (key: string, index: number) => Buffer | null;
+  /** A picture of a slide for the presenter view (JPEG), or null if there isn't one; waited for while it's drawn. */
+  picture?: (key: string, index: number) => Buffer | null | Promise<Buffer | null>;
   /** Wrong PINs allowed per address before a lockout. */
   maxAttempts?: number;
   lockoutMs?: number;
@@ -226,8 +226,10 @@ export class RemoteServer {
       }
       const picture = /^\/api\/slides\/([a-f0-9]{8,64})\/(\d{1,4})\.jpg$/.exec(url.pathname);
       if (req.method === 'GET' && picture) {
-        const jpeg = this.opts.picture?.(picture[1], Number(picture[2]));
+        // A picture still being drawn is waited for, so a remote asking early gets it when it's there.
+        const jpeg = await this.opts.picture?.(picture[1], Number(picture[2]));
         if (!jpeg) return this.send(res, 404, 'Not found');
+        if (res.destroyed) return;
         // The key changes whenever the slides do, so a picture can be kept.
         res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
         return void res.end(jpeg);

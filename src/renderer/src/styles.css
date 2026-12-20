@@ -1764,6 +1764,13 @@ body.output #root {
   line-height: 1.15;
 }
 
+/* Rich text (PowerPoint): a bullet or number hangs in the paragraph's indent. */
+.rich-mark {
+  display: inline-block;
+  text-indent: 0;
+  white-space: pre;
+}
+
 /* Slideshows: lines that come in on their own clicks, things still to come
    (faint, for the operator only), and the click effects. Fly and float move
    with translate and zoom with scale, so a rotated element keeps its turn. */
