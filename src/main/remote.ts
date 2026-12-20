@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { hostname, networkInterfaces } from 'node:os';
 import type { ExportJob } from '../shared/exports';
 import { rankAddresses, type FirewallState, type PresenterState, type RemoteLink, type RemoteRole, type RemoteState, type RemoteStatus } from '../shared/remote';
-import { pictureCount, slidePictures } from './exports';
+import { closePicturesPage, pictureCount, slidePictures } from './exports';
 import { allowThroughFirewall, checkFirewall } from './firewall';
 import { describe, log } from './log';
 import { PRESENTER_ASSETS } from './presenterPage';
@@ -184,6 +184,7 @@ let presenterPinNow = '';
 async function stop(): Promise<void> {
   const current = server;
   server = null;
+  closePicturesPage();
   await current?.stop();
 }
 

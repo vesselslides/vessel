@@ -46,7 +46,7 @@ import { describe, endRun, log, startRun } from './log';
 import { saveProblemReport } from './problemReport';
 import { installSamples } from './samples';
 import { shouldInstallSamples } from '../shared/samples';
-import { exportDocument } from './exports';
+import { closePicturesPage, exportDocument } from './exports';
 import { onlineGallery, submitToGallery } from './themeGallery';
 import { exportPlaylistBundle, readPlaylistFile } from './playlistBundles';
 import { addFromVesselFile, clearOldVesselFiles, discardVesselFile, exportVesselFile, openVesselFile } from './vesselFiles';
@@ -212,6 +212,8 @@ function createOperatorWindow(): void {
     outputWindow?.close();
     stageWindow?.close();
     streamWindow?.close();
+    // The presenter's hidden pictures page mustn't keep Vessel running.
+    closePicturesPage();
   });
 }
 

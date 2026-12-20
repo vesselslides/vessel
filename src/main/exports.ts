@@ -49,7 +49,11 @@ async function printPage(job: ExportJob, load: (w: BrowserWindow) => void, size?
     // Pictures are captured from an offscreen page, so they come out the same on every screen.
     webPreferences: { offscreen: !!size, sandbox: true, contextIsolation: true, backgroundThrottling: false }
   });
-  if (size) win.webContents.setZoomFactor(1);
+  if (size) {
+    win.webContents.setZoomFactor(1);
+    // Each picture waits a few frames for its pictures and text to settle: drawn faster, it's ready sooner.
+    win.webContents.setFrameRate(240);
+  }
   const loaded = new Promise<void>((resolve, reject) => {
     win.webContents.once('did-finish-load', () => resolve());
     win.webContents.once('did-fail-load', (_e, _code, why) => reject(new Error(why)));
@@ -99,7 +103,7 @@ export async function slidePictures(
 ): Promise<Buffer[]> {
   const width = opts.width ?? 640;
   const height = Math.round((width * job.height) / job.width);
-  const win = await printPage({ ...job, format: 'images' }, load, { width, height });
+  const win = await picturesPage(job, load, width, height);
   const count = pictureCount(job);
   const out: Buffer[] = new Array(count);
   const first = Math.max(0, Math.min(count - 1, opts.first ?? 0));
@@ -111,10 +115,52 @@ export async function slidePictures(
       out[i] = (image.getSize().width === width ? image : image.resize({ width, height, quality: 'good' })).toJPEG(82);
       opts.onPicture?.(i, out[i]);
     }
-  } finally {
-    win.destroy();
+  } catch (err) {
+    closePicturesPage();
+    throw err;
   }
+  keepPicturesPage();
   return out;
+}
+
+/**
+ * The hidden page the presenter's pictures are drawn in. It's kept open for a while after,
+ * so the next presentation's pictures start at once instead of waiting for a page to load.
+ */
+let picturesWin: { win: BrowserWindow; width: number; height: number; timer?: NodeJS.Timeout } | null = null;
+const KEEP_PICTURES_PAGE_MS = 10 * 60_000;
+
+async function picturesPage(job: ExportJob, load: (w: BrowserWindow) => void, width: number, height: number): Promise<BrowserWindow> {
+  const kept = picturesWin;
+  if (kept && !kept.win.isDestroyed() && kept.width === width && kept.height === height) {
+    clearTimeout(kept.timer);
+    try {
+      // Fonts may have been added since.
+      const fonts = await fontState().catch(() => null);
+      if (fonts) await kept.win.webContents.executeJavaScript(`window.__vesselFonts(${JSON.stringify(fonts)})`);
+      await kept.win.webContents.executeJavaScript(`window.__vesselPrint(${JSON.stringify({ ...job, format: 'images' })})`);
+      return kept.win;
+    } catch {
+      closePicturesPage();
+    }
+  }
+  closePicturesPage();
+  const win = await printPage({ ...job, format: 'images' }, load, { width, height });
+  picturesWin = { win, width, height };
+  return win;
+}
+
+function keepPicturesPage(): void {
+  if (!picturesWin) return;
+  clearTimeout(picturesWin.timer);
+  picturesWin.timer = setTimeout(closePicturesPage, KEEP_PICTURES_PAGE_MS);
+}
+
+export function closePicturesPage(): void {
+  if (!picturesWin) return;
+  clearTimeout(picturesWin.timer);
+  if (!picturesWin.win.isDestroyed()) picturesWin.win.destroy();
+  picturesWin = null;
 }
 
 async function writeImages(job: ExportJob, folder: string, load: (w: BrowserWindow) => void): Promise<number> {
