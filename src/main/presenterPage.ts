@@ -220,6 +220,7 @@ function connect() {
     state = JSON.parse(e.data);
     offset = state.serverTime - Date.now();
     render();
+    preloadPictures();
   });
   events.onerror = async () => {
     $('offline').hidden = false;
@@ -281,14 +282,84 @@ function pictureUrl(i, k) {
 /** Clicks a slide takes (slideshows), 0 otherwise. */
 const stepsOf = (slide) => (slide && slide.steps) || 0;
 
-/** Fill a slide button: its picture once drawn (after k clicks), its words until then. */
-function fill(button, i, slide, k) {
+/** Pictures this phone has loaded, and ones on their way. */
+const loaded = new Set();
+const loading = new Map();
+const waiters = new Map();
+function loadPicture(url) {
+  if (loaded.has(url)) return Promise.resolve();
+  if (!loading.has(url))
+    loading.set(url, new Promise((resolve) => {
+      const img = new Image();
+      const end = (ok) => {
+        if (ok) loaded.add(url);
+        loading.delete(url);
+        (waiters.get(url) || []).forEach((w) => w.f());
+        waiters.delete(url);
+        resolve();
+      };
+      img.onload = () => end(true);
+      img.onerror = () => end(false);
+      img.src = url;
+    }));
+  return loading.get(url);
+}
+/** Run f once url has loaded, without fetching it now (the background loading gets to it). */
+function whenLoaded(url, button, f) {
+  if (loaded.has(url)) return f();
+  if (loading.has(url)) return loading.get(url).then(f);
+  // Buttons are made afresh on each change: only ones still on the page wait.
+  waiters.set(url, (waiters.get(url) || []).filter((w) => w.button.isConnected).concat({ button, f }));
+}
+
+/** Load every drawn picture in the background, the ones coming up next first, so changing slides shows them at once. */
+let queue = [];
+let fetching = 0;
+function preloadPictures() {
+  const pics = state && state.pictures;
+  if (!pics) { queue = []; waiters.clear(); return; }
+  // Another presentation's pictures: nobody waits for the old ones any more.
+  for (const url of [...waiters.keys()]) if (url.indexOf('/' + pics.key + '/') < 0) waiters.delete(url);
+  const p = state.presentation;
+  const live = p && p.liveIndex !== null ? (p.frames ? (p.frames[p.liveIndex] || 0) + (p.build || 0) : p.liveIndex) : 0;
+  const rank = (at) => (at >= live ? at - live : pics.count + live - at);
+  queue = [];
+  for (let at = 0; at < pics.count; at++) {
+    if (pics.ready && pics.ready.indexOf(at) < 0) continue;
+    const url = '/api/slides/' + pics.key + '/' + at + '.jpg';
+    if (!loaded.has(url) && !loading.has(url)) queue.push({ url, rank: rank(at) });
+  }
+  queue.sort((a, b) => a.rank - b.rank);
+  pump();
+}
+function pump() {
+  while (fetching < 3 && queue.length) {
+    const { url } = queue.shift();
+    fetching++;
+    loadPicture(url).then(() => { fetching--; pump(); });
+  }
+}
+
+/** Fill a slide button: its picture once drawn and loaded (after k clicks), its words until then. */
+function fill(button, i, slide, k, later) {
   const img = button.querySelector('img');
   const url = pictureUrl(i, k);
-  if (url) { if (img.getAttribute('src') !== url) img.src = url; }
-  else img.removeAttribute('src');
-  button.classList.toggle('pictured', !!url);
+  button.dataset.want = url;
   button.querySelector('.words').textContent = slide ? (slide.text || '(no words)') : '';
+  const show = () => {
+    if (button.dataset.want !== url) return;
+    if (img.getAttribute('src') !== url) img.src = url;
+    button.classList.add('pictured');
+  };
+  if (url && (loaded.has(url) || img.getAttribute('src') === url)) return show();
+  // Not here yet: the words show until it is, rather than an empty box.
+  img.removeAttribute('src');
+  button.classList.remove('pictured');
+  // The slide on screen and the next are fetched now; the rest as the background loading reaches them.
+  if (url) {
+    if (later) whenLoaded(url, button, () => loaded.has(url) && show());
+    else loadPicture(url).then(() => loaded.has(url) && show());
+  }
 }
 
 function slideButton(i, slide, current) {
@@ -296,7 +367,7 @@ function slideButton(i, slide, current) {
   b.append(el('img'), el('span', 'words'), el('span', 'num', String(i + 1)));
   b.querySelector('img').alt = '';
   // Every click made, so the whole slide shows.
-  fill(b, i, slide, stepsOf(slide));
+  fill(b, i, slide, stepsOf(slide), true);
   b.onclick = () => { send({ type: 'goto', index: i }); $('all').hidden = true; };
   // Waiting or locked: slides can be looked at, not shown.
   if (state && state.hold) b.disabled = true;
