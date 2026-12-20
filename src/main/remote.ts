@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { hostname, networkInterfaces } from 'node:os';
 import type { ExportJob } from '../shared/exports';
 import { rankAddresses, type FirewallState, type PresenterState, type RemoteLink, type RemoteRole, type RemoteState, type RemoteStatus } from '../shared/remote';
-import { slidePictures } from './exports';
+import { pictureCount, slidePictures } from './exports';
 import { allowThroughFirewall, checkFirewall } from './firewall';
 import { describe, log } from './log';
 import { PRESENTER_ASSETS } from './presenterPage';
@@ -31,8 +31,42 @@ let drawing: string | null = null;
 
 function pushPresenter(): void {
   if (!server || !presenter) return;
-  const ready = pictureJob && pictures.get(pictureJob.key);
-  server.setPresenterState({ ...presenter, ...(ready ? { pictures: { key: pictureJob!.key, count: ready.length } } : {}) });
+  const drawn = pictureJob && pictures.get(pictureJob.key);
+  let shown: PresenterState['pictures'];
+  if (drawn) {
+    // Still drawing: say which are there, so phones show those and wait for the rest.
+    const ready = drawing === pictureJob!.key ? [...drawn.keys()].filter((i) => drawn[i]) : null;
+    shown = { key: pictureJob!.key, count: drawn.length, ...(ready ? { ready } : {}) };
+  }
+  server.setPresenterState({ ...presenter, ...(shown ? { pictures: shown } : {}) });
+}
+
+/** Remotes waiting for a picture still being drawn. */
+const waiting = new Set<() => void>();
+
+/** A picture that's being drawn, once it's there (null if drawing stops first, or after a minute). */
+function pictureLater(key: string, index: number): Promise<Buffer | null> {
+  return new Promise((resolve) => {
+    const check = (): void => {
+      const jpeg = pictures.get(key)?.[index];
+      if (!jpeg && drawing === key) return;
+      done(jpeg ?? null);
+    };
+    const done = (jpeg: Buffer | null): void => {
+      waiting.delete(check);
+      clearTimeout(timer);
+      resolve(jpeg);
+    };
+    const timer = setTimeout(() => done(null), 60_000);
+    waiting.add(check);
+  });
+}
+
+/** Which picture the live slide is (slideshows have one per click), to draw it first. */
+function livePicture(): number {
+  const p = presenter?.presentation;
+  if (!p || p.liveIndex === null) return 0;
+  return p.frames ? (p.frames[p.liveIndex] ?? 0) + (p.build ?? 0) : p.liveIndex;
 }
 
 /** Draw the current slides' pictures, if a presenter is watching and they aren't drawn yet. */
@@ -40,14 +74,30 @@ async function drawPictures(): Promise<void> {
   const want = pictureJob;
   if (!want || !server?.presenterCount || pictures.has(want.key) || drawing) return;
   drawing = want.key;
+  const drawn: Buffer[] = new Array(pictureCount(want.job));
+  pictures.set(want.key, drawn);
+  let sent = 0;
   try {
-    const drawn = await slidePictures(want.job, loadPrint);
-    pictures.set(want.key, drawn);
+    await slidePictures(want.job, loadPrint, {
+      first: livePicture(),
+      onPicture: (i, jpeg) => {
+        drawn[i] = jpeg;
+        for (const check of [...waiting]) check();
+        // The first picture straight away, then a few at a time, not a message per picture.
+        const now = Date.now();
+        if (pictureJob?.key === want.key && now - sent > 400) {
+          sent = now;
+          pushPresenter();
+        }
+      }
+    });
     while (pictures.size > 4) pictures.delete(pictures.keys().next().value!);
   } catch (err) {
+    pictures.delete(want.key);
     log.warn(`Drawing the presenter's slides failed: ${describe(err)}`);
   } finally {
     drawing = null;
+    for (const check of [...waiting]) check();
   }
   pushPresenter();
   // The slides may have changed while drawing.
@@ -114,7 +164,7 @@ async function start(): Promise<void> {
       void pushStatus();
       void drawPictures();
     },
-    picture: (key, index) => pictures.get(key)?.[index] ?? null
+    picture: (key, index) => pictures.get(key)?.[index] ?? (drawing === key && index < (pictures.get(key)?.length ?? 0) ? pictureLater(key, index) : null)
   });
   presenterPinNow = presenterPin;
   try {

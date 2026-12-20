@@ -137,6 +137,39 @@ export interface TextBoxLayout {
   /** Slideshows: when the box comes and goes, and lines that come and go on their own. */
   build?: ElementBuilds;
   lineBuilds?: Array<ElementBuilds & { first: number; count: number }>;
+  /**
+   * Text with more than one look (from PowerPoint, say): each paragraph's spacing and
+   * indents, and each run's font, size and colour. Without it, the whole box has the look above.
+   */
+  paragraphs?: TextParagraphLayout[];
+}
+
+/** Every font a text box's words are drawn in: its own, and each rich text run's. */
+export const boxFonts = (b: Pick<TextBoxLayout, 'font' | 'paragraphs'>): string[] => [
+  ...new Set([b.font, ...(b.paragraphs ?? []).flatMap((p) => p.runs.filter((r) => r.text.trim()).map((r) => r.font))].map((f) => f.trim()).filter(Boolean))
+];
+
+/** A paragraph of rich text. Sizes and spacing are in slide pixels, like sizePt. */
+export interface TextParagraphLayout {
+  align: 'left' | 'center' | 'right';
+  lineMultiple?: number;
+  lineExact?: number;
+  spaceBefore?: number;
+  spaceAfter?: number;
+  /** Where its lines start, and the first line relative to that (negative hangs, for a bullet). */
+  indent?: number;
+  firstIndent?: number;
+  runs: TextRunLayout[];
+}
+
+export interface TextRunLayout {
+  text: string;
+  font: string;
+  bold: boolean;
+  italic: boolean;
+  sizePt: number;
+  color: string;
+  letterSpacing?: number;
 }
 
 /** A picture or shape drawn on the slide itself (not the background layer). */

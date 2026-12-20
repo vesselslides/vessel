@@ -13,7 +13,7 @@ import {
 } from '../gen/presentation_pb';
 import { Slide_Element_Info, Slide_ElementSchema, PresentationSlide_NotesSchema, type PresentationSlide, type Slide, type Slide_Element, type Slide_Element_Build } from '../gen/presentation_pb';
 import { VersionSchema } from '../gen/common_pb';
-import type { BuildLayout, Deck, ElementBuilds, GraphicLayout, GroupView, SlideAdvance, SlideLayout, SlideView, TextBoxLayout } from '../types';
+import type { BuildLayout, Deck, ElementBuilds, GraphicLayout, GroupView, SlideAdvance, SlideLayout, SlideView, TextBoxLayout, TextParagraphLayout } from '../types';
 import { fillColor, graphicOfElement } from './graphics';
 import { groupKey } from '../hotkeys';
 import { groupDefinitionFor, OTHER_GROUP_COLOR } from '../groups';
@@ -21,6 +21,7 @@ import { backgroundOfCue, lookFromProto } from './background';
 import { normalizeMotion } from '../motion';
 import { newUuid, uuidOf } from './ids';
 import { parseRtfStyle, plainTextToRtf, rtfToPlainText, type RtfStyle } from './rtf';
+import { isRichText, parseRtf, richPlainText, type RtfParagraph } from './richText';
 import { isChord, keyFromPro, splitInline, type ChordMark, type SongKey } from '../chords';
 
 export const SLIDE_WIDTH = 1920;
@@ -96,6 +97,33 @@ export function textElements(slide: Slide | undefined): Slide_Element[] {
 }
 
 const rgb = (c: [number, number, number]): string => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+
+/** Rich text for drawing (with its words, line for line), or undefined when the box has a single look. */
+function paragraphsOf(rtf: Uint8Array): { text: string; paragraphs: TextParagraphLayout[] } | undefined {
+  const paragraphs: RtfParagraph[] = parseRtf(rtf);
+  if (!isRichText(paragraphs)) return undefined;
+  return {
+    // Empty paragraphs at the end are lines too.
+    text: richPlainText(paragraphs),
+    paragraphs: paragraphs.map((p) => ({
+      align: p.align,
+      ...(p.lineExactPt ? { lineExact: p.lineExactPt } : p.lineMultiple ? { lineMultiple: p.lineMultiple } : {}),
+      ...(p.spaceBeforePt ? { spaceBefore: p.spaceBeforePt } : {}),
+      ...(p.spaceAfterPt ? { spaceAfter: p.spaceAfterPt } : {}),
+      ...(p.indentPt ? { indent: p.indentPt } : {}),
+      ...(p.firstIndentPt ? { firstIndent: p.firstIndentPt } : {}),
+      runs: p.runs.map((r) => ({
+        text: r.text,
+        font: r.font,
+        bold: !!r.bold,
+        italic: !!r.italic,
+        sizePt: r.sizePt,
+        color: rgb(r.color),
+        ...(r.letterSpacingPt ? { letterSpacing: r.letterSpacingPt } : {})
+      }))
+    }))
+  };
+}
 
 /** The chords on a text box, where ProPresenter keeps them: a chord on each character it's played over. */
 export function chordsOfElement(el: Slide_Element): ChordMark[] {
@@ -206,6 +234,7 @@ export function layoutOfCue(cue: Cue): SlideLayout {
       return [{ first: l.firstLine, count: l.lineCount, ...b }];
     });
     const style = parseRtfStyle(text.rtfData);
+    const rich = paragraphsOf(text.rtfData);
     const attrs = text.attributes;
     const b = el.bounds;
     const outline = attrs && attrs.strokeWidth > 0 && attrs.strokeColor ? { width: attrs.strokeWidth, color: colorToCss(attrs.strokeColor)! } : null;
@@ -216,7 +245,7 @@ export function layoutOfCue(cue: Cue): SlideLayout {
       y: b?.origin?.y ?? 0,
       width: b?.size?.width || width,
       height: b?.size?.height || height,
-      text: rtfToPlainText(text.rtfData),
+      text: rich?.text ?? rtfToPlainText(text.rtfData),
       font: style.font,
       bold: !!style.bold,
       italic: !!style.italic,
@@ -232,7 +261,8 @@ export function layoutOfCue(cue: Cue): SlideLayout {
       ...(style.lineExactPt ? { lineExact: style.lineExactPt } : style.lineMultiple ? { lineMultiple: style.lineMultiple } : {}),
       ...(style.letterSpacingPt ? { letterSpacing: style.letterSpacingPt } : {}),
       ...(build ? { build } : {}),
-      ...(lineBuilds.length ? { lineBuilds } : {})
+      ...(lineBuilds.length ? { lineBuilds } : {}),
+      ...(rich ? { paragraphs: rich.paragraphs } : {})
     });
   });
   const transition = normalizeMotion(cue.vesselTransition, 'transition');
@@ -252,7 +282,11 @@ export function layoutOfCue(cue: Cue): SlideLayout {
 /** The same layout with the first text box showing `text` (for live previews while editing). */
 export function layoutWithText(layout: SlideLayout, text: string): SlideLayout {
   if (!layout.boxes.length) return layout;
-  return { ...layout, boxes: [{ ...layout.boxes[0], text }, ...layout.boxes.slice(1)] };
+  const first = layout.boxes[0];
+  // Words being typed show in the box's first look until they're saved.
+  const { paragraphs: _rich, ...plain } = first;
+  const same = first.text.replace(/\n+$/, '') === text.replace(/\n+$/, '');
+  return { ...layout, boxes: [same ? first : { ...plain, text }, ...layout.boxes.slice(1)] };
 }
 
 export function slideTextOfCue(cue: Cue): string {

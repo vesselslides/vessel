@@ -2,7 +2,7 @@ import { Fragment, useLayoutEffect, useRef, useState, type CSSProperties } from 
 import { cssFont } from '../../shared/fonts';
 import { lookFilter, lookFor, lookOverlay, mediaUrl } from '../../shared/media';
 import { wordMotion } from '../../shared/motion';
-import type { BuildLayout, ElementBuilds, GraphicLayout, SlideLayout, SlideMotion, TextBoxLayout } from '../../shared/types';
+import { boxFonts, type BuildLayout, type ElementBuilds, type GraphicLayout, type SlideLayout, type SlideMotion, type TextBoxLayout } from '../../shared/types';
 import { useMediaLooks } from './looks';
 import { fontReplaced, useFontsVersion } from './fonts';
 
@@ -176,6 +176,78 @@ function BuiltLines({ box, at }: { box: TextBoxLayout; at: Builds }): React.JSX.
   );
 }
 
+/** A size in slide pixels that shrinks with the text when it's fitted to the box. */
+const fitPx = (px: number, layout: SlideLayout): string => `calc(${slidePx(px, layout)} * var(--fit, 1))`;
+
+/**
+ * Text with more than one look (from PowerPoint): a block per paragraph with its own spacing and
+ * indents, a span per run. A bullet before a tab hangs in the paragraph's first-line indent.
+ * Paragraphs come and go with the line builds they hold.
+ */
+function RichParagraphs({ box, layout, at }: { box: TextBoxLayout; layout: SlideLayout; at: Builds }): React.JSX.Element {
+  const paragraphs = box.paragraphs ?? [];
+  let line = 0;
+  return (
+    <>
+      {paragraphs.map((p, i) => {
+        const first = line;
+        line += p.runs.map((r) => r.text).join('').split('\n').length;
+        const b = at.step !== undefined ? box.lineBuilds?.find((l) => first >= l.first && first < l.first + l.count) : undefined;
+        const built = b ? buildStyle(b, at) : { style: undefined, className: undefined };
+        const hangs = (p.firstIndent ?? 0) < 0 && (p.indent ?? 0) > 0;
+        // The paragraph takes its biggest words' size and font, so each line is as tall as PowerPoint makes it
+        // (inheriting the box's size would make lines of smaller words taller than their spacing).
+        const main = p.runs.reduce((m, r) => (r.sizePt > m.sizePt ? r : m), p.runs[0]);
+        const mainFont = main ? cssFont(main.font, main.bold, main.italic) : undefined;
+        const style: CSSProperties = {
+          fontFamily: mainFont?.family,
+          fontSize: main ? fitPx(main.sizePt, layout) : undefined,
+          textAlign: p.align,
+          lineHeight: p.lineExact ? fitPx(p.lineExact, layout) : 1.15 * (p.lineMultiple ?? 1),
+          // Paragraph spacing adds up (margins would overlap), and the box's edges have none.
+          paddingTop: i > 0 && p.spaceBefore ? fitPx(p.spaceBefore, layout) : undefined,
+          paddingBottom: i < paragraphs.length - 1 && p.spaceAfter ? fitPx(p.spaceAfter, layout) : undefined,
+          paddingLeft: p.indent ? fitPx(p.indent, layout) : undefined,
+          textIndent: p.firstIndent && !hangs ? fitPx(p.firstIndent, layout) : undefined,
+          ...built.style
+        };
+        const runs = p.runs.map((r, k) => {
+          const font = cssFont(r.font, r.bold, r.italic);
+          const runStyle: CSSProperties = {
+            fontFamily: font.family,
+            fontWeight: font.weight,
+            fontStyle: font.italic ? 'italic' : 'normal',
+            fontSize: fitPx(r.sizePt, layout),
+            color: r.color,
+            letterSpacing: r.letterSpacing ? fitPx(r.letterSpacing, layout) : undefined
+          };
+          // A bullet or number, then a tab: it sits in the hanging indent, the words line up after it.
+          const tab = hangs && k === 0 ? r.text.indexOf('\t') : -1;
+          if (tab >= 0)
+            return (
+              <Fragment key={k}>
+                <span className="rich-mark" style={{ ...runStyle, minWidth: fitPx(-(p.firstIndent ?? 0), layout), marginLeft: fitPx(p.firstIndent ?? 0, layout) }}>
+                  {r.text.slice(0, tab)}
+                </span>
+                <span style={runStyle}>{r.text.slice(tab + 1)}</span>
+              </Fragment>
+            );
+          return (
+            <span key={k} style={runStyle}>
+              {r.text || '​'}
+            </span>
+          );
+        });
+        return (
+          <div key={i} className={`rich-paragraph ${built.className ?? ''}`} style={style}>
+            {runs}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 function TextBox({ box, layout, at }: { box: TextBoxLayout; layout: SlideLayout; at: Builds }): React.JSX.Element {
   const fontsVersion = useFontsVersion();
   const outer = useRef<HTMLDivElement>(null);
@@ -187,7 +259,7 @@ function TextBox({ box, layout, at }: { box: TextBoxLayout; layout: SlideLayout;
     const i = inner.current;
     if (!o || !i) return;
     // Imported slideshows: if the font is drawn with something else here (missing, or a stand-in), shrink to fit rather than spill.
-    const shrink = box.shrink || (!!layout.slideshow && fontReplaced(box.font));
+    const shrink = box.shrink || (!!layout.slideshow && boxFonts(box).some(fontReplaced));
     const fit = (): void => {
       i.style.setProperty('--fit', '1');
       if (!shrink) return;
@@ -243,7 +315,9 @@ function TextBox({ box, layout, at }: { box: TextBoxLayout; layout: SlideLayout;
       }}
     >
       <div ref={inner} className="text-box-text" style={style}>
-        {box.lineBuilds?.length && at.step !== undefined ? (
+        {box.paragraphs && !at.words ? (
+          <RichParagraphs box={box} layout={layout} at={at} />
+        ) : box.lineBuilds?.length && at.step !== undefined ? (
           <BuiltLines box={box} at={at} />
         ) : at.words ? (
           <MotionText text={box.text} motion={at.words} />

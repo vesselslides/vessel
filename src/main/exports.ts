@@ -85,16 +85,31 @@ async function writePdf(job: ExportJob, target: string, load: (w: BrowserWindow)
  * Pictures of every slide of the job's first presentation, as JPEGs in memory
  * (for the presenter remote). Drawn the same way as File ▸ Export ▸ Pictures.
  */
-export async function slidePictures(job: ExportJob, load: (w: BrowserWindow) => void, width = 640): Promise<Buffer[]> {
+/** How many pictures slidePictures draws for a job. */
+export const pictureCount = (job: ExportJob): number => (job.entries[0]?.kind === 'song' ? job.entries[0].slides.length : 0);
+
+/**
+ * Pictures of a song's slides (the presenter view's). They're drawn from `first` on, then the ones
+ * before it, and each is handed to `onPicture` as it's ready, so the slide on screen shows soonest.
+ */
+export async function slidePictures(
+  job: ExportJob,
+  load: (w: BrowserWindow) => void,
+  opts: { width?: number; first?: number; onPicture?: (index: number, jpeg: Buffer) => void } = {}
+): Promise<Buffer[]> {
+  const width = opts.width ?? 640;
   const height = Math.round((width * job.height) / job.width);
   const win = await printPage({ ...job, format: 'images' }, load, { width, height });
-  const out: Buffer[] = [];
+  const count = pictureCount(job);
+  const out: Buffer[] = new Array(count);
+  const first = Math.max(0, Math.min(count - 1, opts.first ?? 0));
   try {
-    const count = job.entries[0]?.kind === 'song' ? job.entries[0].slides.length : 0;
-    for (let i = 0; i < count; i++) {
+    for (let n = 0; n < count; n++) {
+      const i = (first + n) % count;
       await win.webContents.executeJavaScript(`window.__vesselShow(0, ${i})`);
       const image = await win.webContents.capturePage({ x: 0, y: 0, width, height });
-      out.push((image.getSize().width === width ? image : image.resize({ width, height, quality: 'good' })).toJPEG(82));
+      out[i] = (image.getSize().width === width ? image : image.resize({ width, height, quality: 'good' })).toJPEG(82);
+      opts.onPicture?.(i, out[i]);
     }
   } finally {
     win.destroy();

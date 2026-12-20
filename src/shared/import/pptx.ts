@@ -8,7 +8,7 @@
 //    a theme like any other song.
 import type { Color } from '../gen/common_pb';
 import type { Cue } from '../gen/presentation_pb';
-import { Graphics_Text_VerticalAlignment } from '../gen/graphics_pb';
+import { Graphics_Text_ScaleBehavior, Graphics_Text_VerticalAlignment } from '../gen/graphics_pb';
 import type { Presentation } from '../gen/presentation_pb';
 import type { Slide_Element, Slide_Element_Build } from '../gen/presentation_pb';
 import { mediaKindOf } from '../media';
@@ -16,6 +16,7 @@ import { imageElement, shapeElement, type Box } from '../pro/graphics';
 import type { XNode } from '../pro/legacy';
 import { createPresentation, newCueGroup, slideCue, textElement, writeCueNotes } from '../pro/presentation';
 import { plainTextToRtf, type RtfStyle } from '../pro/rtf';
+import { isRichText, richTextToRtf, type RtfParagraph, type RtfRun } from '../pro/richText';
 import { xmlOf, zipFiles } from './documents';
 import { extractStanzas, stanzasToPresentation, type LyricsOptions, type LyricsReport } from './lyrics';
 import { writeAdvance } from '../pro/edit';
@@ -28,7 +29,7 @@ export interface PptxOptions {
   source?: string;
   lyrics: LyricsOptions;
   /** Store a picture from the file (by its path in the zip) and return where it was saved, or null. */
-  saveMedia?: (zipPath: string, data: Uint8Array) => string | null;
+  saveMedia?: (zipPath: string, data: Uint8Array, edit?: PictureEdit) => string | null;
   /** Keep a font the file carries (PowerPoint's "Embed fonts"), to draw it on computers without it. */
   saveFont?: (family: string, font: { data: Uint8Array; ext: 'ttf' | 'otf'; bold: boolean; italic: boolean }) => void;
 }
@@ -215,7 +216,12 @@ function colorIn(node: XNode | undefined, part: Part, placeholderColor?: Rgb): R
   return undefined;
 }
 
-type Fill = { kind: 'none' } | { kind: 'color'; color: Rgb } | { kind: 'image'; zipPath: string; opacity: number };
+/** How much of a picture is cut off each side, as fractions of it (PowerPoint's crop). */
+export type PictureCrop = { left: number; top: number; right: number; bottom: number };
+/** How a picture is shown differently from the file: cropped, mirrored. */
+export type PictureEdit = { crop?: PictureCrop; flipH?: boolean; flipV?: boolean };
+
+type Fill = { kind: 'none' } | { kind: 'color'; color: Rgb } | { kind: 'image'; zipPath: string; opacity: number; crop?: PictureCrop };
 
 /** The fill set directly in a shape, picture or background property node, or undefined if it inherits. */
 function fillIn(props: XNode | undefined, part: Part, file: PptxFile): Fill | undefined {
@@ -233,7 +239,8 @@ function fillIn(props: XNode | undefined, part: Part, file: PptxFile): Fill | un
     return color ? { kind: 'color', color } : undefined;
   }
   // Shapes and backgrounds use a:blipFill; pictures carry p:blipFill directly.
-  const blip = kid(kid(props, 'a:blipFill') ?? kid(props, 'p:blipFill'), 'a:blip');
+  const blipFill = kid(props, 'a:blipFill') ?? kid(props, 'p:blipFill');
+  const blip = kid(blipFill, 'a:blip');
   if (blip) {
     // Canva and newer PowerPoint keep vector artwork as an SVG, sometimes with no
     // picture beside it; the picture is used when there is one.
@@ -244,7 +251,12 @@ function fillIn(props: XNode | undefined, part: Part, file: PptxFile): Fill | un
     const target = rels.get(blip.attrs['r:embed'] ?? '') ?? rels.get(svg?.attrs['r:embed'] ?? '');
     const alpha = kid(blip, 'a:alphaModFix')?.attrs.amt;
     const opacity = alpha === undefined ? 1 : Math.max(0, Math.min(1, num(alpha, 100000) / 100000));
-    return target ? { kind: 'image', zipPath: target, opacity } : undefined;
+    // A cropped picture shows only part of itself (srcRect, in thousandths of a percent).
+    const rect = kid(blipFill, 'a:srcRect')?.attrs;
+    const side = (v: string | undefined): number => Math.max(0, Math.min(0.99, num(v, 0) / 100000));
+    const crop = rect ? { left: side(rect.l), top: side(rect.t), right: side(rect.r), bottom: side(rect.b) } : undefined;
+    const cropped = crop && crop.left + crop.right < 0.99 && crop.top + crop.bottom < 0.99 && crop.left + crop.top + crop.right + crop.bottom > 0.001;
+    return target ? { kind: 'image', zipPath: target, opacity, ...(cropped ? { crop } : {}) } : undefined;
   }
   return undefined;
 }
@@ -257,13 +269,25 @@ interface Frame {
   cx: number;
   cy: number;
   rot: number;
+  /** Mirrored left to right, or top to bottom. */
+  flipH?: boolean;
+  flipV?: boolean;
 }
 
 function frameOf(xfrm: XNode | undefined): Frame | undefined {
   const off = kid(xfrm, 'a:off');
   const ext = kid(xfrm, 'a:ext');
   if (!off || !ext) return undefined;
-  return { x: num(off.attrs.x, 0), y: num(off.attrs.y, 0), cx: num(ext.attrs.cx, 0), cy: num(ext.attrs.cy, 0), rot: num(xfrm?.attrs.rot, 0) / 60000 };
+  const on = (v: string | undefined): boolean => v === '1' || v === 'true';
+  return {
+    x: num(off.attrs.x, 0),
+    y: num(off.attrs.y, 0),
+    cx: num(ext.attrs.cx, 0),
+    cy: num(ext.attrs.cy, 0),
+    rot: num(xfrm?.attrs.rot, 0) / 60000,
+    ...(on(xfrm?.attrs.flipH) ? { flipH: true } : {}),
+    ...(on(xfrm?.attrs.flipV) ? { flipV: true } : {})
+  };
 }
 
 /** Maps a group's child coordinates onto the slide. */
@@ -280,7 +304,15 @@ function groupTransform(grpSpPr: XNode | undefined, outer: Transform): Transform
   const cy0 = num(chOff.attrs.y, 0);
   const sx = num(chExt.attrs.cx, 0) ? frame.cx / num(chExt.attrs.cx, 1) : 1;
   const sy = num(chExt.attrs.cy, 0) ? frame.cy / num(chExt.attrs.cy, 1) : 1;
-  return (f) => outer({ x: frame.x + (f.x - cx0) * sx, y: frame.y + (f.y - cy0) * sy, cx: f.cx * sx, cy: f.cy * sy, rot: f.rot + frame.rot });
+  return (f) => {
+    // A mirrored group mirrors where its shapes sit, and each shape with it.
+    const x = frame.flipH ? frame.x + frame.cx - (f.x - cx0 + f.cx) * sx : frame.x + (f.x - cx0) * sx;
+    const y = frame.flipV ? frame.y + frame.cy - (f.y - cy0 + f.cy) * sy : frame.y + (f.y - cy0) * sy;
+    const flipH = !!f.flipH !== !!frame.flipH;
+    const flipV = !!f.flipV !== !!frame.flipV;
+    const rot = (frame.flipH ? -1 : 1) * (frame.flipV ? -1 : 1) * f.rot + frame.rot;
+    return outer({ x, y, cx: f.cx * sx, cy: f.cy * sy, rot, ...(flipH ? { flipH } : {}), ...(flipV ? { flipV } : {}) });
+  };
 }
 
 // ---- Placeholders and text styles ---------------------------------------------
@@ -342,6 +374,10 @@ interface TextBox {
   placeholder?: string;
   /** Where each paragraph (by its number in the shape) ended up: its first line and how many lines. */
   paragraphs: Array<{ first: number; count: number } | null>;
+  /** Each paragraph's spacing and indents, and each run's look. */
+  rich: RtfParagraph[];
+  /** Shrink the text to fit the box, as PowerPoint's "shrink text on overflow" does. */
+  shrink: boolean;
 }
 
 const buildMessage = (b: BuildStep): Slide_Element_Build => ({
@@ -453,7 +489,7 @@ function convertShapes(
         continue;
       }
       const fill = fillIn(shape, part, file);
-      const element = fill?.kind === 'image' ? pictureElement(fill.zipPath, b, 'stretch', name, ctx, fill.opacity) : null;
+      const element = fill?.kind === 'image' ? pictureElement(fill.zipPath, b, 'stretch', name, ctx, fill.opacity, editOf(fill.crop, at)) : null;
       if (element) {
         applyBuilds(element, builds);
         out.elements.push(rotate(element));
@@ -476,7 +512,7 @@ function convertShapes(
       applyBuilds(element, builds);
       out.elements.push(rotate(element));
     } else if (fill?.kind === 'image') {
-      const element = pictureElement(fill.zipPath, b, 'fill', name, ctx, fill.opacity);
+      const element = pictureElement(fill.zipPath, b, 'fill', name, ctx, fill.opacity, editOf(fill.crop, at));
       if (element) {
         applyBuilds(element, builds);
         out.elements.push(rotate(element));
@@ -490,8 +526,9 @@ function convertShapes(
       continue;
     }
     out.texts.push(text);
-    const element = textElement(plainTextToRtf(text.text, text.style), text.box, name || 'Text');
+    const element = textElement(isRichText(text.rich) ? richTextToRtf(text.rich) : plainTextToRtf(text.text, text.style), text.box, name || 'Text');
     if (element.element?.text) {
+      if (!text.shrink) element.element.text.scaleBehavior = Graphics_Text_ScaleBehavior.NONE;
       element.element.text.verticalAlignment =
         text.anchor === 'ctr' ? Graphics_Text_VerticalAlignment.MIDDLE : text.anchor === 'b' ? Graphics_Text_VerticalAlignment.BOTTOM : Graphics_Text_VerticalAlignment.TOP;
     }
@@ -500,7 +537,13 @@ function convertShapes(
   }
 }
 
-function pictureElement(zipPath: string, b: Box, scale: 'stretch' | 'fill', name: string, ctx: Context, opacity = 1): Slide_Element | null {
+/** The crop and mirroring a picture is shown with, or nothing when it's shown as it is. */
+function editOf(crop: PictureCrop | undefined, at: Frame): PictureEdit | undefined {
+  if (!crop && !at.flipH && !at.flipV) return undefined;
+  return { ...(crop ? { crop } : {}), ...(at.flipH ? { flipH: true } : {}), ...(at.flipV ? { flipV: true } : {}) };
+}
+
+function pictureElement(zipPath: string, b: Box, scale: 'stretch' | 'fill', name: string, ctx: Context, opacity = 1, edit?: PictureEdit): Slide_Element | null {
   // Lyrics only: pictures aren't wanted, so nothing is saved.
   if (ctx.opts.look === 'lyrics') return null;
   const ext = zipPath.split('.').pop()?.toLowerCase() ?? '';
@@ -509,7 +552,8 @@ function pictureElement(zipPath: string, b: Box, scale: 'stretch' | 'fill', name
     return null;
   }
   const data = ctx.file.files.get(zipPath);
-  const saved = data && ctx.opts.saveMedia ? ctx.opts.saveMedia(zipPath, data) : null;
+  // Cropped and mirrored pictures are saved that way, so they look the same everywhere (ProPresenter too).
+  const saved = data && ctx.opts.saveMedia ? ctx.opts.saveMedia(zipPath, data, edit) : null;
   if (!saved) return null;
   ctx.report.pictures++;
   const element = imageElement(saved, b, scale, name || undefined);
@@ -532,81 +576,143 @@ function textBoxOf(shape: XNode, part: Part, ctx: Context, ph: Placeholder | und
     styles.push({ node: kid(txStyles, t === 'title' ? 'p:titleStyle' : t === 'body' ? 'p:bodyStyle' : 'p:otherStyle'), part: master });
   } else if (ctx.defaultTextStyle) styles.push({ node: ctx.defaultTextStyle, part: master ?? part });
 
+  const bodyPr = [kid(body, 'a:bodyPr'), path(layoutShape, 'p:txBody', 'a:bodyPr'), path(masterShape, 'p:txBody', 'a:bodyPr')];
+  // "Shrink text on overflow" (normAutofit) scales the text by fontScale and its line spacing by lnSpcReduction.
+  const autofit = kid(bodyPr[0], 'a:normAutofit');
+  const fontScale = num(autofit?.attrs.fontScale, 100000) / 100000;
+  const reduce = 1 - num(autofit?.attrs.lnSpcReduction, 0) / 100000;
+  // Hundredths of a point (sizes, spacing) in slide pixels.
+  const toPx = (hundredths: number): number => Math.round((hundredths / 100) * fontScale * EMU_PER_PT * ctx.scale * 10) / 10;
+  const truthy = (v: string | undefined): boolean => v === '1' || v === 'true';
+  const theme = ctx.slide.theme;
+  const defaultSize = ph && masterType(ph.type) === 'title' ? 4400 : 1800;
+
+  // A run property: the run's own, else the paragraph level's in the list styles.
+  const runAttr = (rPr: XNode | undefined, level: number, attr: string): string | undefined => rPr?.attrs[attr] ?? styleValue(styles, level, (n) => n.attrs[attr]);
+  const colorOfRun = (rPr: XNode | undefined, level: number): Rgb => {
+    let color = rPr ? colorIn(kid(rPr, 'a:solidFill'), part) : undefined;
+    for (const s of styles) {
+      if (color) break;
+      color = colorIn(kid(kid(levelProps(s.node, level), 'a:defRPr'), 'a:solidFill'), s.part);
+    }
+    // Text in a drawn shape (not a placeholder) defaults to the shape style's font colour.
+    if (!color && !ph) color = colorIn(path(shape, 'p:style', 'a:fontRef'), part);
+    return color ?? theme.colors.get(ctx.slide.clrMap.tx1 ?? 'dk1') ?? { r: 0, g: 0, b: 0, a: 1 };
+  };
+  const rgb255 = (c: Rgb): [number, number, number] => [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)];
+  const runOf = (rPr: XNode | undefined, level: number, text: string): RtfRun => {
+    const latin = kid(rPr, 'a:latin')?.attrs.typeface ?? styleValue(styles, level, (n) => kid(n, 'a:latin')?.attrs.typeface);
+    const spc = num(runAttr(rPr, level, 'spc'), 0);
+    return {
+      text,
+      font: !latin || latin === '+mn-lt' ? theme.minorFont : latin === '+mj-lt' ? theme.majorFont : latin,
+      sizePt: toPx(num(runAttr(rPr, level, 'sz'), defaultSize)),
+      color: rgb255(colorOfRun(rPr, level)),
+      ...(truthy(runAttr(rPr, level, 'b')) ? { bold: true } : {}),
+      ...(truthy(runAttr(rPr, level, 'i')) ? { italic: true } : {}),
+      ...(spc ? { letterSpacingPt: toPx(spc) } : {})
+    };
+  };
+  // A paragraph property: its own, else its level's in the list styles.
+  const paraKid = (pPr: XNode | undefined, level: number, tag: string): XNode | undefined =>
+    kid(pPr, tag) ?? styles.map((s) => kid(levelProps(s.node, level), tag)).find(Boolean);
+  const paraAttr = (pPr: XNode | undefined, level: number, attr: string): string | undefined => pPr?.attrs[attr] ?? styleParagraph(styles, level, attr);
+
   const lines: string[] = [];
-  let first: { rPr?: XNode; level: number; pPr?: XNode } | undefined;
+  const rich: RtfParagraph[] = [];
   const numbering = new Numbering();
   for (const p of kids(body, 'a:p')) {
     const pPr = kid(p, 'a:pPr');
     const level = num(pPr?.attrs.lvl, 0);
     let line = '';
+    const runs: RtfRun[] = [];
     for (const r of p.children) {
       if (r.tag === 'a:r' || r.tag === 'a:fld') {
         const t = kid(r, 'a:t');
-        let s = t ? textOf(t) : '';
         const rPr = kid(r, 'a:rPr');
-        if (rPr?.attrs.cap === 'all' || (!rPr?.attrs.cap && styleValue(styles, level, (n) => n.attrs.cap) === 'all')) s = s.toUpperCase();
-        if (s.trim() && !first) first = { rPr, level, pPr };
+        let s = (t ? textOf(t) : '').replace(/\u000b/g, '\n');
+        if (runAttr(rPr, level, 'cap') === 'all') s = s.toUpperCase();
         line += s;
-      } else if (r.tag === 'a:br') line += '\n';
+        if (s) runs.push(runOf(rPr, level, s));
+      } else if (r.tag === 'a:br') {
+        line += '\n';
+        if (runs.length) runs[runs.length - 1].text += '\n';
+        else runs.push(runOf(kid(r, 'a:rPr'), level, '\n'));
+      }
     }
+    // An empty paragraph still takes a line, as tall as its end mark's size.
+    if (!runs.length) runs.push(runOf(kid(p, 'a:endParaRPr'), level, ''));
+    const words = runs.find((r) => r.text.trim()) ?? runs[0];
+
+    const marL = num(paraAttr(pPr, level, 'marL'), 0) * ctx.scale;
+    const indent = num(paraAttr(pPr, level, 'indent'), 0) * ctx.scale;
     // Bullets and numbers go in front of the words (not for lyrics: those are only the words).
     const mark = ctx.opts.look === 'lyrics' || !line.trim() ? null : numbering.mark(bulletOf(pPr, styles, level), level);
-    lines.push(mark ? `${mark}  ${line}` : line);
+    if (mark) {
+      // A bullet hangs in a negative first-line indent, the words lining up after it; else it leads the line.
+      const hangs = indent < 0 && marL > 0;
+      const prefix = `${mark}${hangs ? '\t' : '  '}`;
+      line = `${mark}  ${line}`;
+      const buClr = colorIn(paraKid(pPr, level, 'a:buClr'), part);
+      const pct = paraKid(pPr, level, 'a:buSzPct')?.attrs.val;
+      const pts = paraKid(pPr, level, 'a:buSzPts')?.attrs.val;
+      const sizePt = pts !== undefined ? toPx(num(pts, 0)) : pct !== undefined ? Math.round(words.sizePt * (num(pct, 100000) / 100000) * 10) / 10 : words.sizePt;
+      runs.unshift({ ...words, text: prefix, sizePt, ...(buClr ? { color: rgb255(buClr) } : {}) });
+    }
+
+    // Line spacing: a percentage of single (spcPct, 100000 = single) or exact points (spcPts, in 1/100 pt),
+    // less any reduction from shrinking. Space before and after: points, or a percentage of a line.
+    const lnSpc = paraKid(pPr, level, 'a:lnSpc');
+    const pct = kid(lnSpc, 'a:spcPct')?.attrs.val;
+    const pts = kid(lnSpc, 'a:spcPts')?.attrs.val;
+    const lineMultiple = pct !== undefined && num(pct, 0) > 0 ? Math.round((num(pct, 100000) / 100000) * reduce * 1000) / 1000 : undefined;
+    const lineExactPt = pts !== undefined && num(pts, 0) > 0 ? toPx(num(pts, 0)) : undefined;
+    const space = (tag: string): number | undefined => {
+      const node = paraKid(pPr, level, tag);
+      const points = kid(node, 'a:spcPts')?.attrs.val;
+      const lines = kid(node, 'a:spcPct')?.attrs.val;
+      const v = points !== undefined ? toPx(num(points, 0)) : lines !== undefined ? Math.round((num(lines, 0) / 100000) * 1.2 * words.sizePt * 10) / 10 : 0;
+      return v > 0 ? v : undefined;
+    };
+    const algn = paraAttr(pPr, level, 'algn');
+    const before = space('a:spcBef');
+    const after = space('a:spcAft');
+    rich.push({
+      align: algn === 'ctr' || algn === 'dist' ? 'center' : algn === 'r' ? 'right' : 'left',
+      ...(lineExactPt ? { lineExactPt } : lineMultiple && lineMultiple !== 1 ? { lineMultiple } : {}),
+      ...(before ? { spaceBeforePt: before } : {}),
+      ...(after ? { spaceAfterPt: after } : {}),
+      ...(marL > 0.05 ? { indentPt: Math.round(marL * 10) / 10 } : {}),
+      ...(Math.abs(indent) > 0.05 ? { firstIndentPt: Math.round(indent * 10) / 10 } : {}),
+      runs
+    });
+    lines.push(line);
   }
+  // Lyrics are only the words; slides keep their empty paragraphs, which take room as in PowerPoint.
   let end = lines.length;
-  while (end && !lines[end - 1].trim()) end--;
   let start = 0;
-  while (start < end && !lines[start].trim()) start++;
-  const kept = lines.slice(start, end).map((l) => l.replace(/\u000b/g, '\n'));
+  if (ctx.opts.look === 'lyrics') {
+    while (end && !lines[end - 1].trim()) end--;
+    while (start < end && !lines[start].trim()) start++;
+  }
+  const kept = lines.slice(start, end);
   const text = kept.join('\n');
-  if (!text.trim() || !first) return null;
+  if (!text.trim()) return null;
   // Where each paragraph's lines are, for text that comes in a paragraph at a time.
   const paragraphs: TextBox['paragraphs'] = lines.map(() => null);
   let line = 0;
   kept.forEach((p, i) => {
     const count = p.split('\n').length;
-    paragraphs[start + i] = { first: line, count };
+    // An empty paragraph takes room but never a click of its own: there's nothing to see come in.
+    if (p.trim()) paragraphs[start + i] = { first: line, count };
     line += count;
   });
 
-  // Style of the first run, falling back through the list styles.
-  const own = (attr: string): string | undefined => first!.rPr?.attrs[attr];
-  const inherited = (attr: string): string | undefined => styleValue(styles, first!.level, (n) => n.attrs[attr]);
-  const autofit = path(body, 'a:bodyPr', 'a:normAutofit');
-  const fontScale = num(autofit?.attrs.fontScale, 100000) / 100000;
-  const sz = num(own('sz') ?? inherited('sz'), ph && masterType(ph.type) === 'title' ? 4400 : 1800) / 100;
+  // The box's look, as one: its first words'.
+  const keptRich = rich.slice(start, end);
+  const firstPara = keptRich.find((p) => p.runs.some((r) => r.text.trim())) ?? keptRich[0];
+  const firstRun = firstPara.runs.find((r) => r.text.trim() && !/^\S+(\t| {2})$/.test(r.text)) ?? firstPara.runs[0];
 
-  const runColor = first.rPr ? colorIn(kid(first.rPr, 'a:solidFill'), part) : undefined;
-  let color = runColor;
-  if (!color) {
-    for (const s of styles) {
-      const def = kid(levelProps(s.node, first.level), 'a:defRPr');
-      color = colorIn(kid(def, 'a:solidFill'), s.part);
-      if (color) break;
-    }
-  }
-  // Text in a drawn shape (not a placeholder) defaults to the shape style's font colour.
-  if (!color && !ph) color = colorIn(path(shape, 'p:style', 'a:fontRef'), part);
-  color ??= ctx.slide.theme.colors.get(ctx.slide.clrMap.tx1 ?? 'dk1') ?? { r: 0, g: 0, b: 0, a: 1 };
-
-  const latin = kid(first.rPr, 'a:latin')?.attrs.typeface ?? styleValue(styles, first.level, (n) => kid(n, 'a:latin')?.attrs.typeface);
-  const theme = ctx.slide.theme;
-  const font = !latin || latin === '+mn-lt' ? theme.minorFont : latin === '+mj-lt' ? theme.majorFont : latin;
-  const algn = first.pPr?.attrs.algn ?? styleParagraph(styles, first.level, 'algn');
-  // Line spacing: a percentage of single (spcPct, 100000 = single) or exact points (spcPts, in 1/100 pt),
-  // less any reduction "shrink text on overflow" applied. Letter spacing (spc) is in 1/100 pt.
-  const lnSpc = kid(first.pPr, 'a:lnSpc') ?? styles.map((s) => kid(levelProps(s.node, first.level), 'a:lnSpc')).find(Boolean);
-  const pct = kid(lnSpc, 'a:spcPct')?.attrs.val;
-  const pts = kid(lnSpc, 'a:spcPts')?.attrs.val;
-  const reduce = 1 - num(autofit?.attrs.lnSpcReduction, 0) / 100000;
-  const toPx = (hundredths: number): number => Math.round((hundredths / 100) * fontScale * EMU_PER_PT * ctx.scale * 10) / 10;
-  const lineMultiple = pct !== undefined && num(pct, 0) > 0 ? Math.round((num(pct, 100000) / 100000) * reduce * 1000) / 1000 : undefined;
-  const lineExactPt = pts !== undefined && num(pts, 0) > 0 ? toPx(num(pts, 0)) : undefined;
-  const spc = num(own('spc') ?? inherited('spc'), 0);
-  const letterSpacingPt = spc ? toPx(spc) : undefined;
-  const truthy = (v: string | undefined): boolean => v === '1' || v === 'true';
-
-  const bodyPr = [kid(body, 'a:bodyPr'), path(layoutShape, 'p:txBody', 'a:bodyPr'), path(masterShape, 'p:txBody', 'a:bodyPr')];
   const bodyAttr = (attr: string): string | undefined => bodyPr.find((n) => n?.attrs[attr] !== undefined)?.attrs[attr];
   const anchor = (bodyAttr('anchor') ?? 't') as 't' | 'ctr' | 'b';
   const inset = (attr: string, fallback: number): number => num(bodyAttr(attr), fallback) * ctx.scale;
@@ -615,6 +721,11 @@ function textBoxOf(shape: XNode, part: Part, ctx: Context, ph: Placeholder | und
   const t = inset('tIns', 45720);
   const bt = inset('bIns', 45720);
   const inner: Box = { x: b.x + l, y: b.y + t, width: Math.max(1, b.width - l - r), height: Math.max(1, b.height - t - bt) };
+  // Text shrinks to fit only where PowerPoint shrinks it ("shrink text on overflow"); otherwise it runs past the box.
+  const fitting = bodyPr.map((n) => (kid(n, 'a:normAutofit') ? 'shrink' : kid(n, 'a:noAutofit') || kid(n, 'a:spAutoFit') ? 'none' : undefined)).find(Boolean);
+  // PowerPoint shows text at the shrink it saved (fontScale), even where that still runs past the box;
+  // shrinking again here would draw it smaller than PowerPoint does.
+  const shrunk = !!autofit && (autofit.attrs.fontScale !== undefined || autofit.attrs.lnSpcReduction !== undefined);
 
   return {
     text,
@@ -622,15 +733,17 @@ function textBoxOf(shape: XNode, part: Part, ctx: Context, ph: Placeholder | und
     box: inner,
     placeholder: ph?.type,
     paragraphs,
+    rich: keptRich,
+    shrink: ctx.opts.look !== 'slideshow' || (fitting === 'shrink' && !shrunk),
     style: {
-      font,
-      sizePt: Math.round(sz * fontScale * EMU_PER_PT * ctx.scale * 10) / 10,
-      color: [Math.round(color.r * 255), Math.round(color.g * 255), Math.round(color.b * 255)],
-      align: algn === 'ctr' || algn === 'dist' ? 'center' : algn === 'r' ? 'right' : 'left',
-      ...(truthy(own('b') ?? inherited('b')) ? { bold: true } : {}),
-      ...(truthy(own('i') ?? inherited('i')) ? { italic: true } : {}),
-      ...(lineExactPt ? { lineExactPt } : lineMultiple && lineMultiple !== 1 ? { lineMultiple } : {}),
-      ...(letterSpacingPt ? { letterSpacingPt } : {})
+      font: firstRun.font,
+      sizePt: firstRun.sizePt,
+      color: firstRun.color,
+      align: firstPara.align,
+      ...(firstRun.bold ? { bold: true } : {}),
+      ...(firstRun.italic ? { italic: true } : {}),
+      ...(firstPara.lineExactPt ? { lineExactPt: firstPara.lineExactPt } : firstPara.lineMultiple ? { lineMultiple: firstPara.lineMultiple } : {}),
+      ...(firstRun.letterSpacingPt ? { letterSpacingPt: firstRun.letterSpacingPt } : {})
     }
   };
 }

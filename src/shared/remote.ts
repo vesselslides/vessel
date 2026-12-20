@@ -56,8 +56,11 @@ export interface PresenterState {
    * screen. Their slides and notes still show.
    */
   hold?: { reason: 'locked' | 'waiting' | 'cleared' | 'black'; message: string };
-  /** Pictures of the slides once drawn, at /api/slides/<key>/<index>.jpg. */
-  pictures?: { key: string; count: number };
+  /**
+   * Pictures of the slides, at /api/slides/<key>/<index>.jpg. While they're being drawn
+   * (the live slide's first), `ready` lists the ones there so far.
+   */
+  pictures?: { key: string; count: number; ready?: number[] };
 }
 
 export type RemoteCommand =

@@ -273,7 +273,9 @@ function pictureUrl(i, k) {
   const p = state && state.presentation;
   if (!pics || i < 0) return '';
   const at = p && p.frames ? (p.frames[i] === undefined ? -1 : p.frames[i] + (k || 0)) : i;
-  return at >= 0 && at < pics.count ? '/api/slides/' + pics.key + '/' + at + '.jpg' : '';
+  // While they're being drawn, only the ones listed as ready are there.
+  const there = at >= 0 && at < pics.count && (!pics.ready || pics.ready.indexOf(at) >= 0);
+  return there ? '/api/slides/' + pics.key + '/' + at + '.jpg' : '';
 }
 
 /** Clicks a slide takes (slideshows), 0 otherwise. */

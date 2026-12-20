@@ -3,7 +3,7 @@
 // computer has, to tell which ones a presentation is missing.
 import { useSyncExternalStore } from 'react';
 import { fontDrawable, fontNames, setFontSubstitutes, substituteFor } from '../../shared/fonts';
-import type { Deck, FontState } from '../../shared/types';
+import { boxFonts, type Deck, type FontState } from '../../shared/types';
 
 let state: FontState = { fonts: [], substitutes: {} };
 /** Lower-cased family, full and PostScript names of the fonts installed on this computer; null until known (or if the browser won't say). */
@@ -150,15 +150,17 @@ export function missingFonts(deck: Deck): MissingFont[] {
   deck.slides.forEach((s) => {
     const seen = new Set<string>();
     for (const b of s.layout.boxes) {
-      if (!b.font || !b.text.trim()) continue;
-      const key = b.font.trim().toLowerCase();
-      if (fontAvailable(b.font) !== false) continue;
-      let m = found.get(key);
-      if (!m) found.set(key, (m = { font: b.font.trim(), boxes: 0, slides: 0, ...(substituteFor(b.font) ? { substitute: substituteFor(b.font) } : {}) }));
-      m.boxes++;
-      if (!seen.has(key)) {
-        seen.add(key);
-        m.slides++;
+      if (!b.text.trim()) continue;
+      for (const font of boxFonts(b)) {
+        const key = font.toLowerCase();
+        if (fontAvailable(font) !== false) continue;
+        let m = found.get(key);
+        if (!m) found.set(key, (m = { font, boxes: 0, slides: 0, ...(substituteFor(font) ? { substitute: substituteFor(font) } : {}) }));
+        m.boxes++;
+        if (!seen.has(key)) {
+          seen.add(key);
+          m.slides++;
+        }
       }
     }
   });

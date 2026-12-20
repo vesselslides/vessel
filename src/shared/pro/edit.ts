@@ -11,6 +11,7 @@ import type { Background, MediaLook, SlideAdvance, SlideMotion } from '../types'
 import { backgroundAction, backgroundOfMedia, isBackgroundAction, lookToProto } from './background';
 import { Cue_MotionSchema } from '../gen/presentation_pb';
 import { parseRtfStyle, plainTextToRtf, replaceRtfText, rtfToPlainText, type RtfStyle } from './rtf';
+import { isRichText, parseRtf, restyleRichText, richTextToRtf } from './richText';
 import { imageElement, placementBox, type ImagePlacement } from './graphics';
 import { hexToRgb, THEME_SCALE_BEHAVIOR, themeAttributes, themeFill, themeRtfStyle, themeShadow, themeVerticalAlignment, type Theme } from '../theme';
 import { Graphics_Text_Attributes_Alignment, Graphics_Text_Attributes_ParagraphSchema, Graphics_Text_VerticalAlignment } from '../gen/graphics_pb';
@@ -167,7 +168,20 @@ export function setTextStyle(p: Presentation, change: TextStyleChange, cueIds?: 
         if (was.lineMultiple) style.lineMultiple = was.lineMultiple;
         if (was.lineExactPt) style.lineExactPt = Math.round(was.lineExactPt * grow * 10) / 10;
         if (was.letterSpacingPt) style.letterSpacingPt = Math.round(was.letterSpacingPt * grow * 10) / 10;
-        text.rtfData = plainTextToRtf(rtfToPlainText(text.rtfData!), style);
+        const rich = parseRtf(text.rtfData!);
+        // Text with several looks (from PowerPoint) changes each run, keeping the differences.
+        text.rtfData = isRichText(rich)
+          ? richTextToRtf(
+              restyleRichText(rich, {
+                ...(change.font?.trim() ? { font: () => change.font!.trim() } : {}),
+                scale: change.scale,
+                color: change.color ? hexToRgb(change.color) : undefined,
+                align: change.align,
+                bold: change.bold,
+                italic: change.italic
+              })
+            )
+          : plainTextToRtf(rtfToPlainText(text.rtfData!), style);
         if (change.valign) text.verticalAlignment = VALIGN[change.valign];
         // ProPresenter also keeps the first run's look here; keep the two in step.
         const attrs = text.attributes;
@@ -194,8 +208,16 @@ export function replaceFont(p: Presentation, from: string, to: string): Presenta
       for (const el of textElements(slideOfCue(cue))) {
         const text = el.element!.text!;
         const was = parseRtfStyle(text.rtfData!);
-        if (was.font.trim().toLowerCase() !== key) continue;
-        text.rtfData = plainTextToRtf(rtfToPlainText(text.rtfData!), { ...was, font: to });
+        const rich = parseRtf(text.rtfData!);
+        const matches = (font: string): boolean => font.trim().toLowerCase() === key;
+        if (isRichText(rich)) {
+          if (!rich.some((p) => p.runs.some((r) => matches(r.font)))) continue;
+          text.rtfData = richTextToRtf(restyleRichText(rich, { font: (f) => (matches(f) ? to : f) }));
+        } else {
+          if (!matches(was.font)) continue;
+          text.rtfData = plainTextToRtf(rtfToPlainText(text.rtfData!), { ...was, font: to });
+        }
+        if (!matches(was.font)) continue;
         const font = text.attributes?.font;
         if (font) Object.assign(font, { name: to, family: to });
       }
